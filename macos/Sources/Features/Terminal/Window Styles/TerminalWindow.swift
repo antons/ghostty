@@ -47,10 +47,9 @@ class TerminalWindow: NSWindow {
     /// Glass effect view for liquid glass background when transparency is enabled
     private var glassEffectView: NSView?
 
-    private weak var titlebarDividerContainer: NSView?
-    private var titlebarDividerView: NSView?
-    private var titlebarDividerHeightConstraint: NSLayoutConstraint?
-    private var didDisableTitlebarSeparator: Bool = false
+    private var titlebarDividerView: NSHostingView<TitlebarDividerView>?
+    private var titlebarDividerColor: Color = .clear
+    private var configObserver: NSObjectProtocol? = nil
 
     /// Gets the terminal controller from the window controller.
     var terminalController: TerminalController? {
@@ -107,6 +106,22 @@ class TerminalWindow: NSWindow {
 
         // Setup our initial config
         derivedConfig = .init(config)
+        updateTitlebarDividerConfig(config)
+
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .ghosttyConfigDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self else { return }
+            guard notification.object == nil else { return }
+            guard let config = notification.userInfo?[
+                Notification.Name.GhosttyConfigChangeKey
+            ] as? Ghostty.Config else { return }
+
+            self.updateTitlebarDividerConfig(config)
+            self.updateTitlebarDivider()
+        }
 
         // If there is a hardcoded title in the configuration, we set that
         // immediately. Future `set_title` apprt actions will override this
@@ -172,6 +187,8 @@ class TerminalWindow: NSWindow {
 
         // Get our saved level
         level = UserDefaults.standard.value(forKey: Self.defaultLevelKey) as? NSWindow.Level ?? .normal
+
+        updateTitlebarDivider()
     }
 
     // Both of these must be true for windows without decorations to be able to
@@ -493,6 +510,7 @@ class TerminalWindow: NSWindow {
         }
 
         updateTitlebarDivider()
+
     }
 
     /// The preferred window background color. The current window background color may not be set
@@ -562,68 +580,53 @@ class TerminalWindow: NSWindow {
         standardWindowButton(.zoomButton)?.isHidden = true
     }
 
-    private func titlebarDividerThickness() -> CGFloat {
-        return 1.0
+    private func updateTitlebarDividerConfig(_ config: Ghostty.Config) {
+        titlebarDividerColor = config.windowTitlebarDividerColor
     }
 
     private func updateTitlebarDivider() {
-        let shouldShowDivider = derivedConfig.windowTitlebarDividerColor != nil &&
-            styleMask.contains(.titled) &&
-            derivedConfig.macosTitlebarStyle != "hidden" &&
-            !styleMask.contains(.fullScreen)
-
-        guard shouldShowDivider else {
+        guard let titlebarContainer else {
             titlebarDividerView?.removeFromSuperview()
             titlebarDividerView = nil
-            titlebarDividerContainer = nil
-            titlebarDividerHeightConstraint = nil
-
-            if didDisableTitlebarSeparator && !styleMask.contains(.fullScreen) {
-                titlebarSeparatorStyle = .automatic
-                didDisableTitlebarSeparator = false
-            }
             return
         }
 
-        guard let titlebarContainer else { return }
-        guard let dividerColor = derivedConfig.windowTitlebarDividerColor else { return }
-
-        if titlebarSeparatorStyle != .none {
-            titlebarSeparatorStyle = .none
-            didDisableTitlebarSeparator = true
-        }
-
-        if titlebarDividerContainer !== titlebarContainer {
+        if titlebarDividerView?.superview !== titlebarContainer {
             titlebarDividerView?.removeFromSuperview()
             titlebarDividerView = nil
-            titlebarDividerHeightConstraint = nil
-            titlebarDividerContainer = titlebarContainer
         }
 
         let divider = titlebarDividerView ?? {
-            let view = NSView()
+            let view = NSHostingView(
+                rootView: TitlebarDividerView(
+                    color: titlebarDividerColor,
+                    thickness: 1))
             view.translatesAutoresizingMaskIntoConstraints = false
             view.wantsLayer = true
-            titlebarContainer.addSubview(view)
+            view.layer?.zPosition = 1
+            if let backgroundView = titlebarContainer.firstDescendant(withClassName: "NSTitlebarBackgroundView") {
+                titlebarContainer.addSubview(view, positioned: .above, relativeTo: backgroundView)
+            } else {
+                titlebarContainer.addSubview(view)
+            }
             NSLayoutConstraint.activate([
                 view.leadingAnchor.constraint(equalTo: titlebarContainer.leadingAnchor),
                 view.trailingAnchor.constraint(equalTo: titlebarContainer.trailingAnchor),
                 view.bottomAnchor.constraint(equalTo: titlebarContainer.bottomAnchor),
             ])
-            let heightConstraint = view.heightAnchor.constraint(equalToConstant: titlebarDividerThickness())
-            heightConstraint.isActive = true
-            titlebarDividerHeightConstraint = heightConstraint
+            view.heightAnchor.constraint(equalToConstant: 1).isActive = true
             titlebarDividerView = view
             return view
         }()
 
-        divider.layer?.backgroundColor = dividerColor.cgColor
-        titlebarDividerHeightConstraint?.constant = titlebarDividerThickness()
-        divider.isHidden = false
+        divider.rootView = TitlebarDividerView(color: titlebarDividerColor, thickness: 1)
     }
 
     deinit {
         if let observer = tabMenuObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = configObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
@@ -680,7 +683,6 @@ class TerminalWindow: NSWindow {
         let macosWindowButtons: Ghostty.MacOSWindowButtons
         let macosTitlebarStyle: String
         let windowCornerRadius: CGFloat
-        let windowTitlebarDividerColor: NSColor?
 
         init() {
             self.title = nil
@@ -690,7 +692,6 @@ class TerminalWindow: NSWindow {
             self.backgroundBlur = .disabled
             self.macosTitlebarStyle = "transparent"
             self.windowCornerRadius = 16
-            self.windowTitlebarDividerColor = nil
         }
 
         init(_ config: Ghostty.Config) {
@@ -700,7 +701,6 @@ class TerminalWindow: NSWindow {
             self.macosWindowButtons = config.macosWindowButtons
             self.backgroundBlur = config.backgroundBlur
             self.macosTitlebarStyle = config.macosTitlebarStyle
-            self.windowTitlebarDividerColor = config.windowTitlebarDividerColor
 
             // Set corner radius based on macos-titlebar-style
             // Native, transparent, and hidden styles use 16pt radius

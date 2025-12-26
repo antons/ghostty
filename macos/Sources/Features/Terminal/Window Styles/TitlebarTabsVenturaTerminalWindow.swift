@@ -95,7 +95,7 @@ class TitlebarTabsVenturaTerminalWindow: TerminalWindow {
             }
         }
 
-		titlebarSeparatorStyle = tabbedWindows != nil && !titlebarTabs ? .line : .none
+        titlebarSeparatorStyle = tabbedWindows != nil && !titlebarTabs ? .line : .none
         if titlebarTabs {
             hideToolbarOverflowButton()
             hideTitleBarSeparators()
