@@ -47,7 +47,7 @@ class TerminalWindow: NSWindow {
     /// Glass effect view for liquid glass background when transparency is enabled
     private var glassEffectView: NSView?
 
-    private var titlebarDividerView: NSHostingView<TitlebarDividerView>?
+    private let titlebarDivider = TitlebarDividerController()
     private var titlebarDividerColor: Color = .clear
     private var configObserver: NSObjectProtocol? = nil
 
@@ -585,41 +585,7 @@ class TerminalWindow: NSWindow {
     }
 
     private func updateTitlebarDivider() {
-        guard let titlebarContainer else {
-            titlebarDividerView?.removeFromSuperview()
-            titlebarDividerView = nil
-            return
-        }
-
-        if titlebarDividerView?.superview !== titlebarContainer {
-            titlebarDividerView?.removeFromSuperview()
-            titlebarDividerView = nil
-        }
-
-        let divider = titlebarDividerView ?? {
-            let view = NSHostingView(
-                rootView: TitlebarDividerView(
-                    color: titlebarDividerColor,
-                    thickness: 1))
-            view.translatesAutoresizingMaskIntoConstraints = false
-            view.wantsLayer = true
-            view.layer?.zPosition = 1
-            if let backgroundView = titlebarContainer.firstDescendant(withClassName: "NSTitlebarBackgroundView") {
-                titlebarContainer.addSubview(view, positioned: .above, relativeTo: backgroundView)
-            } else {
-                titlebarContainer.addSubview(view)
-            }
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: titlebarContainer.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: titlebarContainer.trailingAnchor),
-                view.bottomAnchor.constraint(equalTo: titlebarContainer.bottomAnchor),
-            ])
-            view.heightAnchor.constraint(equalToConstant: 1).isActive = true
-            titlebarDividerView = view
-            return view
-        }()
-
-        divider.rootView = TitlebarDividerView(color: titlebarDividerColor, thickness: 1)
+        titlebarDivider.update(in: titlebarContainer, color: titlebarDividerColor)
     }
 
     deinit {
@@ -712,6 +678,53 @@ class TerminalWindow: NSWindow {
                 self.windowCornerRadius = 16
             }
         }
+    }
+}
+
+private final class TitlebarDividerController {
+    private var hostingView: NSHostingView<TitlebarDividerView>?
+
+    func update(in container: NSView?, color: Color) {
+        guard let container else {
+            remove()
+            return
+        }
+
+        if hostingView?.superview !== container {
+            remove()
+        }
+
+        let view = hostingView ?? {
+            let view = NSHostingView(
+                rootView: TitlebarDividerView(
+                    color: color,
+                    thickness: 1))
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.wantsLayer = true
+            view.layer?.zPosition = 1
+
+            if let backgroundView = container.firstDescendant(withClassName: "NSTitlebarBackgroundView") {
+                container.addSubview(view, positioned: .above, relativeTo: backgroundView)
+            } else {
+                container.addSubview(view)
+            }
+
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+            view.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            hostingView = view
+            return view
+        }()
+
+        view.rootView = TitlebarDividerView(color: color, thickness: 1)
+    }
+
+    private func remove() {
+        hostingView?.removeFromSuperview()
+        hostingView = nil
     }
 }
 
