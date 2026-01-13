@@ -268,6 +268,14 @@ extension Ghostty {
             return String(cString: ptr)
         }
 
+        var windowTitlebarDividerColor: OSColor? {
+            guard let config = self.config else { return nil }
+            var v: ghostty_config_color_s = .init()
+            let key = "window-titlebar-divider-color"
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
+            return .init(ghostty: v)
+        }
+
         var macosWindowButtons: MacOSWindowButtons {
             let defaultValue = MacOSWindowButtons.visible
             guard let config = self.config else { return defaultValue }

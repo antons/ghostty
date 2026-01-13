@@ -33,7 +33,7 @@ class TerminalWindow: NSWindow {
 
     /// The configuration derived from the Ghostty config so we don't need to rely on references.
     private(set) var derivedConfig: DerivedConfig = .init()
-    
+
     /// Sets up our tab context menu
     private var tabMenuObserver: NSObjectProtocol? = nil
 
@@ -46,6 +46,11 @@ class TerminalWindow: NSWindow {
 
     /// Glass effect view for liquid glass background when transparency is enabled
     private var glassEffectView: NSView?
+
+    private weak var titlebarDividerContainer: NSView?
+    private var titlebarDividerView: NSView?
+    private var titlebarDividerHeightConstraint: NSLayoutConstraint?
+    private var didDisableTitlebarSeparator: Bool = false
 
     /// Gets the terminal controller from the window controller.
     var terminalController: TerminalController? {
@@ -205,6 +210,11 @@ class TerminalWindow: NSWindow {
     override func resignMain() {
         super.resignMain()
         viewModel.isMainWindow = false
+    }
+
+    override func update() {
+        super.update()
+        updateTitlebarDivider()
     }
 
     override func mergeAllWindows(_ sender: Any?) {
@@ -458,8 +468,15 @@ class TerminalWindow: NSWindow {
             // Terminal.app more easily.
             backgroundColor = .white.withAlphaComponent(0.001)
 
-            // We don't need to set blur when using glass
-            if !surfaceConfig.backgroundBlur.isGlassStyle,  let appDelegate = NSApp.delegate as? AppDelegate {
+            // Add liquid glass behind terminal content
+            if #available(macOS 26.0, *), surfaceConfig.backgroundBlur.isGlassStyle {
+                setupGlassLayer()
+            } else if let appDelegate = NSApp.delegate as? AppDelegate {
+                // If we had a prior glass layer we should remove it
+                if #available(macOS 26.0, *) {
+                    removeGlassLayer()
+                }
+
                 ghostty_set_window_background_blur(
                     appDelegate.ghostty.app,
                     Unmanaged.passUnretained(self).toOpaque())
@@ -467,9 +484,15 @@ class TerminalWindow: NSWindow {
         } else {
             isOpaque = true
 
+            if #available(macOS 26.0, *) {
+                removeGlassLayer()
+            }
+
             let backgroundColor = preferredBackgroundColor ?? NSColor(surfaceConfig.backgroundColor)
             self.backgroundColor = backgroundColor.withAlphaComponent(1)
         }
+
+        updateTitlebarDivider()
     }
 
     /// The preferred window background color. The current window background color may not be set
@@ -539,12 +562,114 @@ class TerminalWindow: NSWindow {
         standardWindowButton(.zoomButton)?.isHidden = true
     }
 
+    private func titlebarDividerThickness() -> CGFloat {
+        return 1.0
+    }
+
+    private func updateTitlebarDivider() {
+        let shouldShowDivider = derivedConfig.windowTitlebarDividerColor != nil &&
+            styleMask.contains(.titled) &&
+            derivedConfig.macosTitlebarStyle != "hidden" &&
+            !styleMask.contains(.fullScreen)
+
+        guard shouldShowDivider else {
+            titlebarDividerView?.removeFromSuperview()
+            titlebarDividerView = nil
+            titlebarDividerContainer = nil
+            titlebarDividerHeightConstraint = nil
+
+            if didDisableTitlebarSeparator && !styleMask.contains(.fullScreen) {
+                titlebarSeparatorStyle = .automatic
+                didDisableTitlebarSeparator = false
+            }
+            return
+        }
+
+        guard let titlebarContainer else { return }
+        guard let dividerColor = derivedConfig.windowTitlebarDividerColor else { return }
+
+        if titlebarSeparatorStyle != .none {
+            titlebarSeparatorStyle = .none
+            didDisableTitlebarSeparator = true
+        }
+
+        if titlebarDividerContainer !== titlebarContainer {
+            titlebarDividerView?.removeFromSuperview()
+            titlebarDividerView = nil
+            titlebarDividerHeightConstraint = nil
+            titlebarDividerContainer = titlebarContainer
+        }
+
+        let divider = titlebarDividerView ?? {
+            let view = NSView()
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.wantsLayer = true
+            titlebarContainer.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.leadingAnchor.constraint(equalTo: titlebarContainer.leadingAnchor),
+                view.trailingAnchor.constraint(equalTo: titlebarContainer.trailingAnchor),
+                view.bottomAnchor.constraint(equalTo: titlebarContainer.bottomAnchor),
+            ])
+            let heightConstraint = view.heightAnchor.constraint(equalToConstant: titlebarDividerThickness())
+            heightConstraint.isActive = true
+            titlebarDividerHeightConstraint = heightConstraint
+            titlebarDividerView = view
+            return view
+        }()
+
+        divider.layer?.backgroundColor = dividerColor.cgColor
+        titlebarDividerHeightConstraint?.constant = titlebarDividerThickness()
+        divider.isHidden = false
+    }
+
     deinit {
         if let observer = tabMenuObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
-    
+#if compiler(>=6.2)
+    // MARK: Glass
+
+    @available(macOS 26.0, *)
+    private func setupGlassLayer() {
+        // Remove existing glass effect view
+        removeGlassLayer()
+
+        // Get the window content view (parent of the NSHostingView)
+        guard let contentView else { return }
+        guard let windowContentView = contentView.superview else { return }
+
+        // Create NSGlassEffectView for native glass effect
+        let effectView = NSGlassEffectView()
+
+        // Map Ghostty config to NSGlassEffectView style
+        switch derivedConfig.backgroundBlur {
+        case .macosGlassRegular:
+            effectView.style = NSGlassEffectView.Style.regular
+        case .macosGlassClear:
+            effectView.style = NSGlassEffectView.Style.clear
+        default:
+            // Should not reach here since we check for glass style before calling
+            // setupGlassLayer()
+            assertionFailure()
+        }
+
+        effectView.cornerRadius = derivedConfig.windowCornerRadius
+        effectView.tintColor = preferredBackgroundColor
+        effectView.frame = windowContentView.bounds
+        effectView.autoresizingMask = [.width, .height]
+
+        // Position BELOW the terminal content to act as background
+        windowContentView.addSubview(effectView, positioned: .below, relativeTo: contentView)
+        glassEffectView = effectView
+    }
+
+    @available(macOS 26.0, *)
+    private func removeGlassLayer() {
+        glassEffectView?.removeFromSuperview()
+        glassEffectView = nil
+    }
+#endif // compiler(>=6.2)
     // MARK: Config
 
     struct DerivedConfig {
@@ -555,6 +680,7 @@ class TerminalWindow: NSWindow {
         let macosWindowButtons: Ghostty.MacOSWindowButtons
         let macosTitlebarStyle: String
         let windowCornerRadius: CGFloat
+        let windowTitlebarDividerColor: NSColor?
 
         init() {
             self.title = nil
@@ -564,6 +690,7 @@ class TerminalWindow: NSWindow {
             self.backgroundBlur = .disabled
             self.macosTitlebarStyle = "transparent"
             self.windowCornerRadius = 16
+            self.windowTitlebarDividerColor = nil
         }
 
         init(_ config: Ghostty.Config) {
@@ -573,6 +700,7 @@ class TerminalWindow: NSWindow {
             self.macosWindowButtons = config.macosWindowButtons
             self.backgroundBlur = config.backgroundBlur
             self.macosTitlebarStyle = config.macosTitlebarStyle
+            self.windowTitlebarDividerColor = config.windowTitlebarDividerColor
 
             // Set corner radius based on macos-titlebar-style
             // Native, transparent, and hidden styles use 16pt radius
